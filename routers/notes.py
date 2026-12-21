@@ -8,15 +8,16 @@ from typing import List, Literal, Optional
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from db import engine
-from routers.admin import _require_admin_token
+from routers.admin_sessions import require_session
 
 
 router = APIRouter()
+admin_router = APIRouter(dependencies=[Depends(require_session)])
 logger = logging.getLogger(__name__)
 
 NOTES_TABLES_READY = False
@@ -72,13 +73,11 @@ class ArticlePreviewInput(BaseModel):
     text: str = Field(max_length=500000)
 
 
-@router.post("/api/admin/article-preview/entities")
+@admin_router.post("/api/admin/article-preview/entities")
 def preview_article_entities(
     article: ArticlePreviewInput,
-    x_admin_token: Optional[str] = Header(default=None),
 ):
     """Resolve prototype links without saving or publishing any content."""
-    _require_admin_token(x_admin_token)
     with engine.connect() as conn:
         return _resolve_entities(conn, article.text)
 
@@ -888,12 +887,10 @@ def get_public_note(slug: str):
         return _serialize_note_with_entities(conn, row)
 
 
-@router.get("/api/admin/notes")
+@admin_router.get("/api/admin/notes")
 def list_admin_notes(
     status: Optional[Literal["draft", "published"]] = None,
-    x_admin_token: Optional[str] = Header(default=None),
 ):
-    _require_admin_token(x_admin_token)
     _ensure_notes_tables()
 
     filters = []
@@ -929,9 +926,8 @@ def list_admin_notes(
         return [_serialize_note(row) for row in rows]
 
 
-@router.get("/api/admin/notes/{slug}")
-def get_admin_note(slug: str, x_admin_token: Optional[str] = Header(default=None)):
-    _require_admin_token(x_admin_token)
+@admin_router.get("/api/admin/notes/{slug}")
+def get_admin_note(slug: str):
     _ensure_notes_tables()
 
     with engine.connect() as conn:
@@ -960,9 +956,8 @@ def get_admin_note(slug: str, x_admin_token: Optional[str] = Header(default=None
         return _serialize_note_with_entities(conn, row, include_edit_sections=True)
 
 
-@router.post("/api/admin/notes")
-def create_admin_note(note: NoteInput, x_admin_token: Optional[str] = Header(default=None)):
-    _require_admin_token(x_admin_token)
+@admin_router.post("/api/admin/notes")
+def create_admin_note(note: NoteInput):
     _ensure_notes_tables()
 
     base_slug = _slugify(f"{note.publish_date.isoformat()} {note.title}")
@@ -1039,13 +1034,11 @@ def create_admin_note(note: NoteInput, x_admin_token: Optional[str] = Header(def
     }
 
 
-@router.put("/api/admin/notes/{slug}")
+@admin_router.put("/api/admin/notes/{slug}")
 def update_admin_note(
     slug: str,
     note: NoteInput,
-    x_admin_token: Optional[str] = Header(default=None),
 ):
-    _require_admin_token(x_admin_token)
     _ensure_notes_tables()
 
     tags = ", ".join(tag.strip() for tag in note.tags if tag.strip())
@@ -1108,9 +1101,8 @@ def update_admin_note(
     }
 
 
-@router.delete("/api/admin/notes/{slug}")
-def delete_admin_note(slug: str, x_admin_token: Optional[str] = Header(default=None)):
-    _require_admin_token(x_admin_token)
+@admin_router.delete("/api/admin/notes/{slug}")
+def delete_admin_note(slug: str):
     _ensure_notes_tables()
 
     with engine.begin() as conn:
@@ -1157,9 +1149,8 @@ def delete_admin_note(slug: str, x_admin_token: Optional[str] = Header(default=N
     }
 
 
-@router.post("/api/admin/notes/backfill-entity-links")
-def backfill_note_entity_links(x_admin_token: Optional[str] = Header(default=None)):
-    _require_admin_token(x_admin_token)
+@admin_router.post("/api/admin/notes/backfill-entity-links")
+def backfill_note_entity_links():
     _ensure_notes_tables()
 
     with engine.begin() as conn:
