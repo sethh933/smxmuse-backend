@@ -1,6 +1,8 @@
+import os
 import re
 import unicodedata
 from datetime import date, datetime
+from typing import Literal
 from urllib.parse import quote
 from xml.etree import ElementTree as ET
 
@@ -89,8 +91,20 @@ def _page(
     return page
 
 
-def build_prerender_manifest():
+# Preserve the original selection for rollback. Limits apply to the union of
+# career leaders and recent riders. Each detail rider generates two files.
+Coverage = Literal["baseline", "first", "medium", "full"]
+COVERAGE_LIMITS = {
+    "baseline": (600, 100, 350),
+    "first": (1000, 175, 450),
+    "medium": (3000, 750, 950),
+    "full": (None, 2000, None),
+}
+
+
+def build_prerender_manifest(coverage: Coverage = "baseline"):
     """Return lightweight, route-specific HTML data for the frontend build."""
+    profile_limit, detail_limit, race_limit = COVERAGE_LIMITS[coverage]
     with engine.connect() as conn:
         overviews = career_overviews(conn)
         riders = conn.execute(text("""
@@ -119,7 +133,7 @@ def build_prerender_manifest():
             SELECT rl.RiderID, rl.FullName, rl.Country, rl.ImageURL,
                    ranked.CareerRank, ranked.RecentRank
             FROM dbo.Rider_List rl
-            INNER JOIN RankedRiders ranked ON ranked.RiderID = rl.RiderID
+            LEFT JOIN RankedRiders ranked ON ranked.RiderID = rl.RiderID
             WHERE rl.FullName IS NOT NULL
               AND LTRIM(RTRIM(rl.FullName)) <> ''
               AND (
@@ -130,8 +144,18 @@ def build_prerender_manifest():
                         AND (availability.HasSX = 1 OR availability.HasMX = 1 OR availability.HasSMX = 1)
                   )
                   OR COALESCE(rl.WMX, 0) = 1
+                  OR (:include_legacy = 1 AND EXISTS (
+                      SELECT 1 FROM (
+                          SELECT RiderID, RaceID FROM dbo.MX_QUAL_RACES
+                          UNION ALL SELECT RiderID, RaceID FROM dbo.MX_QUAL_OLD_FORMAT
+                          UNION ALL SELECT RiderID, RaceID FROM dbo.MX_CONSIS_OLD_FORMAT
+                      ) legacy
+                      INNER JOIN dbo.Race_Table race ON race.RaceID = legacy.RaceID
+                      WHERE legacy.RiderID = rl.RiderID
+                  ))
               )
-        """)).mappings().all()
+            ORDER BY rl.RiderID
+        """), {"include_legacy": int(profile_limit is None)}).mappings().all()
 
         races = conn.execute(text("""
             SELECT rt.RaceID, rt.[Year], rt.Round, rt.TrackName, rt.SportID,
@@ -153,7 +177,7 @@ def build_prerender_manifest():
                     FROM dbo.Race_Table rt
                     WHERE rt.SportID IN (1, 2, 3, 4)
                 ) ranked
-                WHERE ranked.PrerenderRank <= 350
+                WHERE ranked.PrerenderRank <= :race_limit
             ), CombinedResults AS (
                 SELECT sx.RaceID, 1 AS SportID, sx.ClassID,
                        TRY_CONVERT(int, sx.Result) AS FinishPosition,
@@ -201,7 +225,7 @@ def build_prerender_manifest():
               AND FullName IS NOT NULL
               AND LTRIM(RTRIM(FullName)) <> ''
             ORDER BY RaceID, ClassID, FinishPosition
-        """)).mappings().all()
+        """), {"race_limit": race_limit or len(races)}).mappings().all()
 
         tracks = conn.execute(text("""
             SELECT DISTINCT rt.TrackID, rt.TrackName, rt.SportID, tt.City, tt.State
@@ -319,7 +343,9 @@ def build_prerender_manifest():
         # Azure Static Web Apps currently has unreliable production distribution
         # with large directory counts. Keep both the all-time leaders and the
         # most recently active riders in the static prerender set.
-        if int(rider["CareerRank"]) > 600 and int(rider["RecentRank"]) > 350:
+        career = rider["CareerRank"]
+        recent = rider["RecentRank"]
+        if profile_limit is not None and (career is None or (career > profile_limit and recent > 350)):
             continue
         name = rider["FullName"].strip()
         rider_image = rider["ImageURL"].strip() if rider["ImageURL"] else None
@@ -336,7 +362,7 @@ def build_prerender_manifest():
         # Use the remaining Azure deployment headroom for the most valuable
         # rider detail routes, which target high-intent results and standings
         # searches and otherwise depend on client-side canonical injection.
-        if int(rider["CareerRank"]) <= 100 or int(rider["RecentRank"]) <= 50:
+        if career is not None and (career <= detail_limit or recent <= 50):
             results_path = f"{path}/results"
             results_description = (
                 f"Browse {name}'s race-by-race Supercross and Motocross career results, "
@@ -368,7 +394,7 @@ def build_prerender_manifest():
             ))
 
     for race in races:
-        if int(race["PrerenderRank"]) > 350:
+        if race_limit is not None and int(race["PrerenderRank"]) > race_limit:
             continue
         sport = SPORT_LABELS[int(race["SportID"])]
         display_name = race["City"] if int(race["SportID"]) == 1 and race["City"] else race["TrackName"]
@@ -683,8 +709,12 @@ def sitemap():
 
 @router.get("/seo/prerender.json", include_in_schema=False)
 def prerender_manifest():
-    pages = build_prerender_manifest()
+    # Control rollout on the API host. Public requests cannot select an expensive tier.
+    coverage = os.getenv("PRERENDER_COVERAGE", "first").strip().lower()
+    if coverage not in COVERAGE_LIMITS:
+        coverage = "baseline"
+    pages = build_prerender_manifest(coverage)
     return JSONResponse(
-        content={"generatedAt": datetime.utcnow().isoformat() + "Z", "pages": pages},
+        content={"coverage": coverage, "generatedAt": datetime.utcnow().isoformat() + "Z", "pages": pages},
         headers={"Cache-Control": "public, max-age=3600"},
     )
