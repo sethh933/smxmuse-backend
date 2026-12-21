@@ -1,3 +1,4 @@
+from contextlib import closing
 from datetime import datetime, timezone
 
 import pyodbc
@@ -7,7 +8,6 @@ from sqlalchemy import text
 from db import (
     FEATURED_RIDERS_CACHE,
     RIDER_OF_THE_DAY_CACHE,
-    connect_db,
     compute_featured_riders,
     compute_rider_of_the_day,
     engine,
@@ -2338,8 +2338,7 @@ ORDER BY CASE WHEN [Year] IS NULL THEN 1 ELSE 0 END, [Year],
 @router.get("/rider/{rider_id}/profile")
 def get_rider_profile(rider_id: int, sport: str = "SX"):
     try:
-        with connect_db() as conn:
-            cursor = conn.cursor()
+        with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
             rider_data, has_sx, has_mx, has_smx, has_wmx = _get_rider_identity_and_availability(cursor, rider_id)
             number_history = _get_rider_number_history(cursor, rider_id)
             accolades = _get_rider_accolades(cursor, rider_id)
@@ -2370,8 +2369,7 @@ def get_rider_profile(rider_id: int, sport: str = "SX"):
                 if payload is None:
                     payload = {"stats": [], "qual_stats": []}
 
-            with engine.connect() as seo_conn:
-                overview = career_overviews(seo_conn, rider_id).get(rider_id, [])
+            overview = career_overviews(conn, rider_id).get(rider_id, [])
             metadata = profile_metadata(rider_id, rider_data["full_name"],
                                         rider_data["country"], rider_data["image_url"], overview)
             return {
@@ -2596,8 +2594,7 @@ def get_country(country: str):
 @router.get("/rider/{rider_id}/points")
 def get_rider_points_standings(rider_id: int):
     try:
-        with connect_db() as conn:
-            cursor = conn.cursor()
+        with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
 
             summary_results = _get_rider_points_from_summary(cursor, rider_id)
             if summary_results is not None:
@@ -2772,8 +2769,7 @@ ORDER BY
 @router.get("/rider/{rider_id}/race-results")
 def get_rider_race_results(rider_id: int):
     try:
-        with connect_db() as conn:
-            cursor = conn.cursor()
+        with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
 
             cursor.execute(
                 """

@@ -1,6 +1,7 @@
+from contextlib import closing
 from fastapi import APIRouter, HTTPException
 
-from db import connect_db, fetch_all
+from db import engine, fetch_all
 from error_utils import raise_http_error
 
 
@@ -1937,8 +1938,7 @@ def get_smx_season_points_progression(year: int, classid: int):
 @router.get("/api/years")
 def get_years(sport_id: int):
     try:
-        with connect_db() as conn:
-            cursor = conn.cursor()
+        with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
 
             cursor.execute("""
                 SELECT DISTINCT Year
@@ -1957,8 +1957,7 @@ def get_years(sport_id: int):
 
 @router.get("/api/races")
 def get_races(sport_id: int, year: int):
-    with connect_db() as conn:
-        cursor = conn.cursor()
+    with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
 
         cursor.execute("""
     SELECT
@@ -1992,8 +1991,7 @@ def get_races(sport_id: int, year: int):
 
 @router.get("/api/season-champions")
 def get_season_champions(sport_id: int, year: int):
-    with connect_db() as conn:
-        cursor = conn.cursor()
+    with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
 
         cursor.execute("""
             SELECT
@@ -2036,8 +2034,7 @@ def get_season_champions(sport_id: int, year: int):
 @router.get("/season/current")
 def get_current_season():
     try:
-        with connect_db() as conn:
-            cursor = conn.cursor()
+        with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
 
             cursor.execute("""
                 SELECT TOP 1

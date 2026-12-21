@@ -1,6 +1,7 @@
+from contextlib import closing
 from fastapi import APIRouter
 
-from db import connect_db, fetch_all
+from db import engine, fetch_all
 from error_utils import raise_http_error
 
 
@@ -449,8 +450,7 @@ def _build_qualifying_session_detail(rows, rank_rows, riderid: int):
 
 @router.get("/api/race/overalls")
 def get_mx_overalls(raceid: int, classid: int, sport_id: int = 2):
-    with connect_db() as conn:
-        cursor = conn.cursor()
+    with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
 
         if sport_id == 4:
             cursor.execute("""
@@ -516,8 +516,7 @@ def get_mx_overalls(raceid: int, classid: int, sport_id: int = 2):
 
 @router.get("/api/race/smx-motos")
 def get_smx_motos(raceid: int, classid: int, moto: int):
-    with connect_db() as conn:
-        cursor = conn.cursor()
+    with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
 
         cursor.execute("""
             SELECT
@@ -552,8 +551,7 @@ def get_smx_motos(raceid: int, classid: int, moto: int):
 
 @router.get("/api/race/mx-motos")
 def get_mx_motos(raceid: int, classid: int, moto: int):
-    with connect_db() as conn:
-        cursor = conn.cursor()
+    with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
 
         cursor.execute("""
             SELECT
@@ -867,8 +865,7 @@ def get_wmx_moto_rider_details(
 
 @router.get("/api/race/consi")
 def get_mx_consi(raceid: int, classid: int):
-    with connect_db() as conn:
-        cursor = conn.cursor()
+    with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
 
         consi_columns = {
             row.column_name.lower()
@@ -1055,8 +1052,7 @@ def get_legacy_mx_sessions(raceid: int):
 
 @router.get("/api/race/smx-wildcard")
 def get_smx_wildcard(raceid: int, classid: int):
-    with connect_db() as conn:
-        cursor = conn.cursor()
+    with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
 
         cursor.execute("""
             SELECT
@@ -1133,8 +1129,7 @@ def get_qualifying(raceid: int, classid: int, sport_id: int):
                 "classid": classid
             })
 
-        with connect_db() as conn:
-            cursor = conn.cursor()
+        with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
 
             qual_table = "SMX_QUAL" if sport_id == 3 else "MX_QUAL"
             sport_column = "SportId" if sport_id == 3 else "SportID"

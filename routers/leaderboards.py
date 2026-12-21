@@ -1,8 +1,9 @@
+from contextlib import closing
 from typing import List
 
 from fastapi import APIRouter, Query
 
-from db import connect_db
+from db import engine
 from error_utils import raise_http_error
 
 
@@ -74,8 +75,7 @@ ORDER BY wins DESC;
     """
 
     try:
-        with connect_db() as conn:
-            cursor = conn.cursor()
+        with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
 
             cursor.execute(sx_query, class_ids)
             supercross = [
@@ -172,8 +172,7 @@ ORDER BY podiums DESC;
     """
 
     try:
-        with connect_db() as conn:
-            cursor = conn.cursor()
+        with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
 
             cursor.execute(sx_query, class_ids)
             supercross = [
@@ -266,8 +265,7 @@ ORDER BY starts DESC;
     """
 
     try:
-        with connect_db() as conn:
-            cursor = conn.cursor()
+        with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
 
             cursor.execute(sx_query, class_ids)
             supercross = [
@@ -375,8 +373,7 @@ ORDER BY moto_wins DESC;
     """
 
     try:
-        with connect_db() as conn:
-            cursor = conn.cursor()
+        with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
 
             cursor.execute(sx_query, class_ids)
             supercross = [

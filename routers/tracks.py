@@ -1,7 +1,8 @@
+from contextlib import closing
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import text
 
-from db import connect_db, engine, fetch_all
+from db import engine, fetch_all
 from error_utils import raise_http_error
 
 
@@ -286,8 +287,7 @@ def get_track_profile(track_id: int, sport_id: int, class_id: int):
         raise HTTPException(status_code=400, detail="Invalid sport_id")
 
     try:
-        with connect_db() as conn:
-            cursor = conn.cursor()
+        with engine.connect() as conn, closing(conn.connection.cursor()) as cursor:
             cursor.execute(query, track_id, class_id)
 
             def fetch_with_columns(cur):
