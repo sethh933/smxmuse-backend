@@ -389,7 +389,12 @@ def get_race_header(raceid: int):
     WHERE rt.RaceID = @RaceID
     """
 
-    with engine.connect() as conn:
-        row = conn.exec_driver_sql(query, (raceid,)).mappings().first()
+    try:
+        with engine.connect() as conn:
+            row = conn.exec_driver_sql(query, (raceid,)).mappings().first()
+    except Exception as exc:
+        raise_http_error("Failed to load race header.", exc, 503)
 
+    if row is None:
+        raise HTTPException(status_code=404, detail="Race not found")
     return {**row, "RaceDisplayName": race_display_name(row)}

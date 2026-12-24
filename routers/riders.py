@@ -2384,8 +2384,10 @@ def get_rider_profile(rider_id: int, sport: str = "SX"):
                 "accolades": accolades,
                 **payload,
             }
+    except HTTPException:
+        raise
     except Exception as e:
-        raise_http_error("Failed to load rider profile.", e)
+        raise_http_error("Failed to load rider profile.", e, 503)
 
 
 @router.get("/api/riders/search")
@@ -2781,6 +2783,8 @@ def get_rider_race_results(rider_id: int):
             )
 
             rider = cursor.fetchone()
+            if not rider:
+                raise HTTPException(status_code=404, detail="Rider not found")
 
             rider_data = {
                 "full_name": rider.FullName,
@@ -2993,5 +2997,7 @@ ORDER BY RaceDate DESC
 
             return {"rider": rider_data, "results": results}
 
+    except HTTPException:
+        raise
     except Exception as e:
-        raise_http_error("Failed to load rider race results.", e)
+        raise_http_error("Failed to load rider race results.", e, 503)

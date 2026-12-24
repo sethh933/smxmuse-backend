@@ -1,10 +1,15 @@
+import gzip
+import json
 import os
+from pathlib import Path
+from threading import Lock
+from time import monotonic
 from datetime import date, datetime
 from typing import Literal
 from urllib.parse import quote
 from xml.etree import ElementTree as ET
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 
@@ -85,8 +90,9 @@ def _page(
 
 # Preserve the original selection for rollback. Limits apply to the union of
 # career leaders and recent riders. Each detail rider generates two files.
-Coverage = Literal["baseline", "first", "medium", "full"]
+Coverage = Literal["baseline", "first", "medium", "full", "archive"]
 COVERAGE_LIMITS = {
+    "archive": (1000, 175, None),
     "baseline": (600, 100, 350),
     "first": (1000, 175, 450),
     "medium": (3000, 750, 950),
@@ -94,9 +100,90 @@ COVERAGE_LIMITS = {
 }
 
 
+def _rider_previews(conn, ids):
+    """Two bounded summary reads for the build, never per visitor or per rider."""
+    from sqlalchemy import bindparam
+
+    previews = {}
+    for section, caption, columns, sql in [
+        ("results", "Recent recorded results", ["Date", "Track", "Class", "Finish"], """
+            WITH Extra AS (
+                SELECT RiderID, RaceID, ClassID, Result, 3 AS SportID FROM dbo.SMX_OVERALLS
+                UNION ALL
+                SELECT RiderID, RaceID, 4, MIN(Result), 4 FROM dbo.WMX_OVERALLS GROUP BY RiderID, RaceID
+            ), Combined AS (
+                SELECT RiderID, RaceID, RaceDate, TrackName, Class, CAST(Result AS varchar(32)) Result
+                FROM dbo.RiderRaceResultsSummary
+                UNION ALL
+                SELECT e.RiderID, e.RaceID, rt.RaceDate, rt.TrackName,
+                       CASE WHEN e.SportID = 4 THEN 'WMX' WHEN e.ClassID = 1 THEN '450SMX'
+                            WHEN e.ClassID = 2 THEN '250SMX' WHEN e.ClassID = 3 THEN '500SMX' ELSE '-' END,
+                       CAST(e.Result AS varchar(32))
+                FROM Extra e JOIN dbo.Race_Table rt ON rt.RaceID = e.RaceID AND rt.SportID = e.SportID
+                WHERE NOT EXISTS (SELECT 1 FROM dbo.RiderRaceResultsSummary r
+                                  WHERE r.RiderID = e.RiderID AND r.RaceID = e.RaceID)
+            )
+            SELECT * FROM (
+                SELECT RiderID, RaceID, RaceDate, TrackName, Class, Result,
+                       ROW_NUMBER() OVER (PARTITION BY RiderID ORDER BY RaceDate DESC, RaceID DESC, Class) n
+                FROM Combined WHERE RiderID IN :ids
+            ) ranked WHERE n <= 10 ORDER BY RiderID, n
+        """),
+        ("points", "Recorded championship standings", ["Year", "Class", "Finish", "Points"], """
+            WITH Extra AS (
+                SELECT RiderID, [Year], ClassID, Result, Points, 3 SportID FROM dbo.SMX_POINTS_STANDINGS
+                UNION ALL
+                SELECT RiderID, [Year], 4, Result, Points, 4 FROM dbo.WMX_POINTS_STANDINGS
+            ), RankedExtra AS (
+                SELECT s.*,
+                    COUNT(*) OVER (PARTITION BY s.SportID, s.[Year], s.ClassID, s.Result) Ties,
+                    ROW_NUMBER() OVER (PARTITION BY s.SportID, s.[Year], s.ClassID, s.Result
+                        ORDER BY CASE WHEN c.RiderID IS NULL THEN 1 ELSE 0 END, s.RiderID) TieRank
+                FROM Extra s LEFT JOIN dbo.Champions c ON c.SportID = s.SportID AND c.SportID = 3
+                    AND c.ClassID = s.ClassID AND c.[Year] = s.[Year] AND c.RiderID = s.RiderID
+            ), Combined AS (
+                SELECT RiderID, [Year], Class, CAST(Result AS varchar(32)) Result, Points, SortOrder
+                FROM dbo.RiderPointsSummary
+                UNION ALL
+                SELECT RiderID, [Year],
+                       CASE WHEN SportID = 4 THEN 'WMX' WHEN ClassID = 1 THEN '450SMX'
+                            WHEN ClassID = 2 THEN '250SMX' ELSE '500SMX' END,
+                       CASE WHEN Ties = 1 THEN CAST(Result AS varchar(32))
+                            WHEN SportID = 3 AND Result = 1 THEN CAST(TieRank AS varchar(32))
+                            ELSE CONCAT('T-', Result) END, Points, 2 - SportID
+                FROM RankedExtra e
+                WHERE NOT EXISTS (SELECT 1 FROM dbo.RiderPointsSummary p WHERE p.RiderID = e.RiderID
+                     AND p.Class LIKE CASE WHEN e.SportID = 4 THEN '%WMX%' ELSE '%SMX%' END)
+            )
+            SELECT * FROM (
+                SELECT RiderID, [Year], Class, Result, Points,
+                       ROW_NUMBER() OVER (PARTITION BY RiderID ORDER BY [Year] DESC, SortOrder, Class) n
+                FROM Combined WHERE RiderID IN :ids
+            ) ranked WHERE n <= 10 ORDER BY RiderID, n
+        """),
+    ]:
+        query = text(sql).bindparams(bindparam("ids", expanding=True))
+        for row in conn.execute(query, {"ids": ids}).mappings():
+            preview = previews.setdefault((row["RiderID"], section),
+                                          {"caption": caption, "columns": columns, "rows": []})
+            if section == "results":
+                item = {"cells": [_lastmod(row["RaceDate"]), row["TrackName"], row["Class"], row["Result"]],
+                        "race": row["RaceID"]}
+            else:
+                item = {"cells": [row["Year"], row["Class"], row["Result"], row["Points"]]}
+            preview["rows"].append(item)
+    return previews
+
+
 def build_prerender_manifest(coverage: Coverage = "baseline"):
     """Return lightweight, route-specific HTML data for the frontend build."""
     profile_limit, detail_limit, race_limit = COVERAGE_LIMITS[coverage]
+    profiles, details = set(), set()
+    if coverage == "archive":
+        # Public IDs only. Two GSC windows ending 2026-12-21, clicks or >=10 impressions.
+        priority = json.loads((Path(__file__).resolve().parents[1] / "archive_priority.json").read_text())
+        profiles.update(priority["profiles"])
+        details.update(priority["details"])
     with engine.connect() as conn:
         overviews = career_overviews(conn)
         riders = conn.execute(text("""
@@ -147,7 +234,7 @@ def build_prerender_manifest(coverage: Coverage = "baseline"):
                   ))
               )
             ORDER BY rl.RiderID
-        """), {"include_legacy": int(profile_limit is None)}).mappings().all()
+        """), {"include_legacy": int(profile_limit is None or coverage == "archive")}).mappings().all()
 
         races = conn.execute(text(f"""
             SELECT {VISIT_COLUMNS}, rt.RaceID, rt.[Year], rt.Round, rt.TrackName, rt.SportID,
@@ -262,6 +349,13 @@ def build_prerender_manifest(coverage: Coverage = "baseline"):
               AND Slug IS NOT NULL AND LTRIM(RTRIM(Slug)) <> ''
         """)).mappings().all()
 
+        previews = {}
+        if coverage == "archive":
+            selected = [int(r["RiderID"]) for r in riders if r["RiderID"] in details or
+                        (r["CareerRank"] is not None and
+                         (r["CareerRank"] <= detail_limit or r["RecentRank"] <= 50))]
+            previews = _rider_previews(conn, selected)
+
     pages = [
         _page("/", "Supercross, Motocross, SMX, and WMX Stats and Results",
               "Smxmuse is a Supercross, Motocross, SMX, and WMX stats archive with rider profiles, race results, season dashboards, comparisons, and all-time leaderboards.",
@@ -316,8 +410,12 @@ def build_prerender_manifest(coverage: Coverage = "baseline"):
             "moto2": result["Moto2"],
         })
 
+    recent_races = {r["RaceID"] for r in races if r["PrerenderRank"] <= 450}
     for season_races in races_by_season.values():
         for race in season_races:
+            # Preserve exactly the existing schedule payload for older seasons.
+            if coverage == "archive" and race["raceId"] not in recent_races:
+                continue
             winners = []
             for class_id, rows in sorted(results_by_race.get(race["raceId"], {}).items()):
                 winner = next((row for row in rows if row["position"] == 1), None)
@@ -337,7 +435,8 @@ def build_prerender_manifest(coverage: Coverage = "baseline"):
         # most recently active riders in the static prerender set.
         career = rider["CareerRank"]
         recent = rider["RecentRank"]
-        if profile_limit is not None and (career is None or (career > profile_limit and recent > 350)):
+        if (profile_limit is not None and rider["RiderID"] not in profiles
+                and (career is None or (career > profile_limit and recent > 350))):
             continue
         name = rider["FullName"].strip()
         rider_image = rider["ImageURL"].strip() if rider["ImageURL"] else None
@@ -349,12 +448,14 @@ def build_prerender_manifest(coverage: Coverage = "baseline"):
                      page_type="profile", json_ld=metadata["jsonLd"], image=rider_image)
         page["careerOverview"] = overview
         page["riderId"] = int(rider["RiderID"])
+        if coverage == "archive" and (career is None or (career > profile_limit and recent > 350)):
+            page["directoryOnly"] = True
         pages.append(page)
 
         # Use the remaining Azure deployment headroom for the most valuable
         # rider detail routes, which target high-intent results and standings
         # searches and otherwise depend on client-side canonical injection.
-        if career is not None and (career <= detail_limit or recent <= 50):
+        if rider["RiderID"] in details or (career is not None and (career <= detail_limit or recent <= 50)):
             results_path = f"{path}/results"
             results_description = (
                 f"Browse {name}'s race-by-race Supercross and Motocross career results, "
@@ -384,6 +485,14 @@ def build_prerender_manifest(coverage: Coverage = "baseline"):
                 page_type="profile",
                 image=rider_image,
             ))
+
+            for detail_page, section in zip(pages[-2:], ("results", "points")):
+                preview = previews.get((rider["RiderID"], section))
+                if preview:
+                    for row in preview["rows"]:
+                        if "race" in row:
+                            row["href"] = race_paths.get(row.pop("race"))
+                    detail_page["detail"] = preview
 
     for race in races:
         if race_limit is not None and int(race["PrerenderRank"]) > race_limit:
@@ -416,7 +525,9 @@ def build_prerender_manifest(coverage: Coverage = "baseline"):
             session_label = "Main Event Results" if int(race["SportID"]) == 1 else "Overall Results"
             result_sections.append({
                 "heading": f"{class_label} {session_label}",
-                "rows": rows,
+                # Older events previously shipped only a shell. Bound the preview
+                # while keeping full interactive tables and existing previews intact.
+                "rows": rows[:10] if coverage == "archive" and race["PrerenderRank"] > 450 else rows,
                 "showMotos": int(race["SportID"]) != 1,
             })
 
@@ -710,3 +821,34 @@ def prerender_manifest():
         content={"coverage": coverage, "generatedAt": datetime.utcnow().isoformat() + "Z", "pages": pages},
         headers={"Cache-Control": "public, max-age=3600"},
     )
+
+
+# Keep the old build contract available during deployment and rollback.
+_archive_lock = Lock()
+_archive_cache = None
+
+
+@router.get("/seo/archive.json", include_in_schema=False)
+def archive_manifest(request: Request):
+    global _archive_cache
+    with _archive_lock:
+        if not _archive_cache or monotonic() >= _archive_cache[0]:
+            payload = JSONResponse({"coverage": "archive", "pages": build_prerender_manifest("archive")})
+            _archive_cache = (monotonic() + 900, gzip.compress(payload.body, compresslevel=3))
+        body = _archive_cache[1]
+    headers = {"Cache-Control": "public, max-age=300", "Vary": "Accept-Encoding"}
+    if "gzip" in request.headers.get("accept-encoding", ""):
+        headers["Content-Encoding"] = "gzip"
+    else:
+        body = gzip.decompress(body)
+    return Response(body, media_type="application/json", headers=headers)
+
+
+@router.get("/seo/record/{kind}/{record_id}", include_in_schema=False)
+def record_exists(kind: Literal["race", "rider"], record_id: int):
+    """Only used on a redirect lookup miss, e.g. a newly imported rider."""
+    sql = ("SELECT 1 FROM dbo.Race_Table WHERE RaceID = :id" if kind == "race"
+           else "SELECT 1 FROM dbo.Rider_List WHERE RiderID = :id")
+    with engine.connect() as conn:
+        found = 0 < record_id <= 2147483647 and conn.scalar(text(sql), {"id": record_id}) == 1
+    return {"exists": found}
