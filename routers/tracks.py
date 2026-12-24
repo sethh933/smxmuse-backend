@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException
 from sqlalchemy import text
 
 from db import engine, fetch_all
+from race_names import VISIT_COLUMNS, race_display_name
 from error_utils import raise_http_error
 
 
@@ -346,10 +347,19 @@ def get_track_classes(track_id: int, sport_id: int):
 
 @router.get("/api/race-header")
 def get_race_header(raceid: int):
-    query = """
+    query = f"""
     DECLARE @RaceID INT = ?;
 
+    WITH visits AS (
+        SELECT rt.RaceID, {VISIT_COLUMNS}
+        FROM Race_Table rt
+        JOIN Race_Table selectedRace ON selectedRace.RaceID = @RaceID
+          AND selectedRace.[Year] = rt.[Year]
+          AND selectedRace.SportID = rt.SportID
+          AND selectedRace.TrackID = rt.TrackID
+    )
     SELECT
+        visits.VenueVisit,
         rt.TrackID AS TrackID,
         rt.Round,
         rt.Year,
@@ -367,6 +377,7 @@ def get_race_header(raceid: int):
         rt.Conditions,
         maxRounds.MaxRound
     FROM Race_Table rt
+    LEFT JOIN visits ON visits.RaceID = rt.RaceID
     LEFT JOIN TrackTable tt
       ON tt.TrackID = rt.TrackID
     CROSS APPLY (
@@ -381,4 +392,4 @@ def get_race_header(raceid: int):
     with engine.connect() as conn:
         row = conn.exec_driver_sql(query, (raceid,)).mappings().first()
 
-    return dict(row)
+    return {**row, "RaceDisplayName": race_display_name(row)}

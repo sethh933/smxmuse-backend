@@ -8,6 +8,7 @@ from typing import List, Literal, Optional
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 
+from rider_seo import entity_slug
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -146,7 +147,7 @@ def _slugify(value: str) -> str:
 
 
 def _build_rider_path(rider_id, full_name):
-    rider_slug = _slugify(full_name or "")
+    rider_slug = entity_slug(full_name or "")
     return f"/rider/{rider_slug}-{rider_id}" if rider_slug else f"/rider/{rider_id}"
 
 
@@ -155,8 +156,9 @@ def _build_track_path(sport_id, track_id, track_name):
         1: "SX",
         2: "MX",
         3: "SMX",
+        4: "WMX",
     }
-    track_slug = _slugify(track_name or "")
+    track_slug = entity_slug(track_name or "")
     track_segment = f"{track_slug}-{track_id}" if track_slug else str(track_id)
 
     return f"/track/{sport_code_map.get(sport_id, sport_id)}/{track_segment}"

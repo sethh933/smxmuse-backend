@@ -1,6 +1,4 @@
 import os
-import re
-import unicodedata
 from datetime import date, datetime
 from typing import Literal
 from urllib.parse import quote
@@ -11,7 +9,8 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 
 from db import engine
-from rider_seo import career_overviews, profile_metadata
+from race_names import VISIT_COLUMNS, race_display_name
+from rider_seo import career_overviews, profile_metadata, entity_slug as _slugify
 
 
 router = APIRouter()
@@ -30,13 +29,6 @@ STATIC_PATHS = (
 )
 
 SPORT_LABELS = {1: "Supercross", 2: "Motocross", 3: "SMX", 4: "WMX"}
-
-
-def _slugify(value):
-    normalized = unicodedata.normalize("NFKD", str(value or ""))
-    ascii_value = normalized.encode("ascii", "ignore").decode("ascii").lower()
-    ascii_value = ascii_value.replace("&", " and ")
-    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", ascii_value)).strip("-")
 
 
 def _absolute_url(path):
@@ -157,8 +149,8 @@ def build_prerender_manifest(coverage: Coverage = "baseline"):
             ORDER BY rl.RiderID
         """), {"include_legacy": int(profile_limit is None)}).mappings().all()
 
-        races = conn.execute(text("""
-            SELECT rt.RaceID, rt.[Year], rt.Round, rt.TrackName, rt.SportID,
+        races = conn.execute(text(f"""
+            SELECT {VISIT_COLUMNS}, rt.RaceID, rt.[Year], rt.Round, rt.TrackName, rt.SportID,
                    rt.RaceDate, tt.City, tt.State,
                    ROW_NUMBER() OVER (ORDER BY rt.RaceDate DESC, rt.RaceID DESC) AS PrerenderRank
             FROM dbo.Race_Table rt
@@ -397,7 +389,7 @@ def build_prerender_manifest(coverage: Coverage = "baseline"):
         if race_limit is not None and int(race["PrerenderRank"]) > race_limit:
             continue
         sport = SPORT_LABELS[int(race["SportID"])]
-        display_name = race["City"] if int(race["SportID"]) == 1 and race["City"] else race["TrackName"]
+        display_name = race_display_name(race)
         path = race_paths[int(race["RaceID"])]
         description = f"View round {race['Round']} results, race data, and class breakdowns from {display_name} in the {race['Year']} {sport} season."
         event = {

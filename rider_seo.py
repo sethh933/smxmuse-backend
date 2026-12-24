@@ -41,8 +41,7 @@ def career_overviews(conn, rider_id=None):
 
 def profile_metadata(rider_id, name, country, image, overview):
     name = name.strip()
-    normalized = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
-    slug = re.sub(r"[^a-z0-9]+", "-", normalized.replace("&", " and ")).strip("-")
+    slug = entity_slug(name)
     path = f"/rider/{slug}-{rider_id}" if slug else f"/rider/{rider_id}"
     disciplines = ", ".join(row["label"] for row in overview)
     description = (f"Explore {name}'s {disciplines + ' ' if disciplines else ''}career stats, "
@@ -55,3 +54,8 @@ def profile_metadata(rider_id, name, country, image, overview):
         person["image"] = image.strip()
     return {"title": f"{name} Career Stats and Race Results", "description": description,
             "path": path, "jsonLd": person}
+
+
+def entity_slug(name):
+    normalized = unicodedata.normalize("NFKD", str(name or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", normalized.replace("&", " and ")).strip("-")
